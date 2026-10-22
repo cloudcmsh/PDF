@@ -124,6 +124,8 @@
         <label class="opt"><input type="radio" name="smode" value="all" checked> 每頁拆成一個檔案（打包 ZIP）</label>
         <label class="opt"><input type="radio" name="smode" value="custom"> 只抽取指定頁面（合成一個 PDF）
           <input type="text" id="s-range" placeholder="1, 3-5, 8" disabled></label>
+        <label class="opt"><input type="radio" name="smode" value="remove"> 移除指定頁面（保留其餘，合成一個 PDF）
+          <input type="text" id="s-remove" placeholder="2, 4-6, 9" disabled></label>
         <label class="opt"><input type="radio" name="smode" value="chunk"> 每
           <input type="text" id="s-chunk" value="2" style="width:60px" disabled> 頁拆成一檔（ZIP）</label>
       </fieldset>
@@ -299,6 +301,7 @@ sInput.onchange=async e=>{
 document.querySelectorAll('input[name=smode]').forEach(r=>r.onchange=()=>{
   const m=document.querySelector('input[name=smode]:checked').value;
   document.getElementById('s-range').disabled = m!=='custom';
+  document.getElementById('s-remove').disabled = m!=='remove';
   document.getElementById('s-chunk').disabled = m!=='chunk';
 });
 document.getElementById('s-run').onclick=runSplit;
@@ -314,6 +317,17 @@ async function runSplit(){
       const out=await PDFDocument.create();
       (await out.copyPages(src,idxs)).forEach(p=>out.addPage(p));
       download(new Blob([await out.save()],{type:'application/pdf'}), base+'_擷取.pdf');
+    } else if(mode==='remove'){
+      const removeSet=new Set(parseRange(document.getElementById('s-remove').value, sPages));
+      if(!removeSet.size){st.textContent='⚠️ 請輸入要移除的頁碼';return;}
+      const keep=[];
+      for(let i=0;i<sPages;i++) if(!removeSet.has(i)) keep.push(i);
+      if(!keep.length){st.textContent='⚠️ 不能移除全部頁面';return;}
+      const out=await PDFDocument.create();
+      (await out.copyPages(src,keep)).forEach(p=>out.addPage(p));
+      download(new Blob([await out.save()],{type:'application/pdf'}), base+'_移除後.pdf');
+      st.textContent=`✅ 已移除 ${removeSet.size} 頁、保留 ${keep.length} 頁，已下載。`;
+      return;
     } else {
       const zip=new JSZip();
       if(mode==='all'){
