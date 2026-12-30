@@ -81,7 +81,12 @@
   .arrow{font-size:22px;color:var(--blue)}
   .status{font-size:13px;color:#33691e;margin-left:6px}
   .hidden{display:none}
-  .drop-hover{outline:3px dashed var(--blue);outline-offset:-8px}
+  .drop-overlay{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;
+        background:rgba(33,150,243,.18);pointer-events:none}
+  .drop-overlay.show{display:flex}
+  .drop-overlay div{background:#fff;border:3px dashed var(--blue);border-radius:18px;padding:34px 48px;
+        margin:20px;font-size:20px;font-weight:600;color:var(--blue-dark);text-align:center;
+        box-shadow:0 8px 30px rgba(30,80,160,.2)}
 </style>
 </head>
 <body>
@@ -101,7 +106,7 @@
   <div class="toolbar">
     <button class="btn btn-ghost" id="m-add">➕ 新增 PDF</button>
     <button class="btn btn-ghost" id="m-clear">清空</button>
-    <span class="note">拖曳卡片可調整順序</span>
+    <span class="note">可直接把 PDF 拖進畫面；拖曳卡片可調整順序</span>
     <span class="spacer"></span>
     <button class="btn btn-primary btn-big" id="m-run" disabled>🚀 開始合併並下載</button>
   </div>
@@ -114,7 +119,7 @@
 <section class="panel" id="panel-split">
   <div class="filebox">
     <button class="btn btn-ghost" id="s-pick">📂 選擇 PDF</button>
-    <span class="fileinfo" id="s-info">尚未選擇檔案</span>
+    <span class="fileinfo" id="s-info">尚未選擇檔案，可直接把 PDF 拖進畫面</span>
     <input type="file" id="s-input" accept="application/pdf" class="hidden">
   </div>
   <div class="row">
@@ -139,7 +144,7 @@
 <section class="panel" id="panel-rotate">
   <div class="filebox">
     <button class="btn btn-ghost" id="r-pick">📂 選擇 PDF</button>
-    <span class="fileinfo" id="r-info">尚未選擇檔案</span>
+    <span class="fileinfo" id="r-info">尚未選擇檔案，可直接把 PDF 拖進畫面</span>
     <input type="file" id="r-input" accept="application/pdf" class="hidden">
   </div>
   <div class="preview">
@@ -171,6 +176,8 @@
   <span class="status" id="r-status"></span>
 </section>
 
+<div class="drop-overlay" id="drop-overlay"><div id="drop-text"></div></div>
+
 <script>
 const { PDFDocument, degrees } = PDFLib;
 pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -182,6 +189,11 @@ function download(blob, filename){
   const a = document.createElement('a');
   a.href = url; a.download = filename; document.body.appendChild(a);
   a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url), 4000);
+}
+function isPdf(f){ return f.type==='application/pdf' || /\.pdf$/i.test(f.name); }
+function loadErrorText(f, err){
+  const locked = err.name==='PasswordException' || /encrypted/i.test(err.message);
+  return `❌ 無法開啟 ${f.name}：` + (locked ? '檔案有密碼保護' : '檔案可能已損壞或不是 PDF');
 }
 function parseRange(str, maxPages){          // 回傳 0-based 頁索引陣列
   const set = new Set();
@@ -225,7 +237,7 @@ document.getElementById('m-run').onclick = runMerge;
 
 function addMergeFiles(list){
   for(const f of list){
-    if(f.type==='application/pdf' && !mFiles.some(x=>x.name===f.name && x.file.size===f.size))
+    if(isPdf(f) &&!mFiles.some(x=>x.name===f.name && x.file.size===f.size))
       mFiles.push({file:f, name:f.name});
   }
   renderWall();
@@ -246,6 +258,7 @@ async function renderWall(){
     card.addEventListener('dragend',()=>card.classList.remove('dragging'));
     card.addEventListener('dragover',e=>e.preventDefault());
     card.addEventListener('drop',e=>{
+      if(hasFiles(e)) return;               // 外部檔案交給全畫面拖放處理
       e.preventDefault();
       const from=+e.dataTransfer.getData('text/plain'), to=idx;
       if(from!==to){ const moved=mFiles.splice(from,1)[0]; mFiles.splice(to,0,moved); renderWall(); }
@@ -281,23 +294,24 @@ async function runMerge(){
     st.textContent='✅ 合併完成，已下載。';
   }catch(err){ st.textContent='❌ 發生錯誤：'+err.message; }
 }
-// 整頁拖放加入
-['dragover','drop'].forEach(ev=>document.getElementById('panel-merge').addEventListener(ev,e=>{
-  e.preventDefault();
-  if(ev==='drop' && e.dataTransfer.files.length) addMergeFiles(e.dataTransfer.files);
-}));
 renderWall();
 
 // ================= 拆分 =================
 let sFile=null, sPages=0;
 const sInput=document.getElementById('s-input');
 document.getElementById('s-pick').onclick=()=>sInput.click();
-sInput.onchange=async e=>{
-  const f=e.target.files[0]; if(!f) return; sFile=f;
-  const doc=await PDFDocument.load(await f.arrayBuffer()); sPages=doc.getPageCount();
-  document.getElementById('s-info').textContent=`${f.name}（共 ${sPages} 頁）`;
-  document.getElementById('s-run').disabled=false;
-};
+sInput.onchange=e=>{ const f=e.target.files[0]; sInput.value=''; if(f) loadSplitFile(f); };
+async function loadSplitFile(f){
+  const info=document.getElementById('s-info'), run=document.getElementById('s-run');
+  sFile=null; run.disabled=true; info.textContent='讀取中…';
+  document.getElementById('s-status').textContent='';
+  try{
+    const doc=await PDFDocument.load(await f.arrayBuffer());
+    sFile=f; sPages=doc.getPageCount();
+    info.textContent=`${f.name}（共 ${sPages} 頁）`;
+    run.disabled=false;
+  }catch(err){ info.textContent=loadErrorText(f,err); }
+}
 document.querySelectorAll('input[name=smode]').forEach(r=>r.onchange=()=>{
   const m=document.querySelector('input[name=smode]:checked').value;
   document.getElementById('s-range').disabled = m!=='custom';
@@ -356,14 +370,22 @@ async function runSplit(){
 let rFile=null, rPages=0;
 const rInput=document.getElementById('r-input');
 document.getElementById('r-pick').onclick=()=>rInput.click();
-rInput.onchange=async e=>{
-  const f=e.target.files[0]; if(!f) return; rFile=f;
-  rPages=await renderFirstPage(f, document.getElementById('r-canvas-o'));
-  await renderFirstPage(f, document.getElementById('r-canvas-r'));
-  document.getElementById('r-info').textContent=`${f.name}（共 ${rPages} 頁）`;
-  document.getElementById('r-run').disabled=false;
-  applyPreviewRotation();
-};
+rInput.onchange=e=>{ const f=e.target.files[0]; rInput.value=''; if(f) loadRotateFile(f); };
+async function loadRotateFile(f){
+  const info=document.getElementById('r-info'), run=document.getElementById('r-run');
+  const cvs=['r-canvas-o','r-canvas-r'].map(id=>document.getElementById(id));
+  rFile=null; run.disabled=true; info.textContent='讀取中…';
+  document.getElementById('r-status').textContent='';
+  cvs.forEach(c=>{ c.width=c.height=0; });      // 清掉上一個檔案的預覽
+  try{
+    rPages=await renderFirstPage(f, cvs[0]);
+    await renderFirstPage(f, cvs[1]);
+    rFile=f;
+    info.textContent=`${f.name}（共 ${rPages} 頁）`;
+    run.disabled=false;
+    applyPreviewRotation();
+  }catch(err){ info.textContent=loadErrorText(f,err); }
+}
 document.querySelectorAll('input[name=rang]').forEach(r=>r.onchange=applyPreviewRotation);
 document.querySelectorAll('input[name=rscope]').forEach(r=>r.onchange=()=>{
   document.getElementById('r-range').disabled =
@@ -394,6 +416,36 @@ async function runRotate(){
     st.textContent=`✅ 已旋轉 ${targets.length} 頁，已下載。`;
   }catch(err){ st.textContent='❌ 發生錯誤：'+err.message; }
 }
+
+// ================= 全畫面拖放選檔 =================
+// 檔案拖到視窗任何位置都可以，會交給目前開啟的分頁處理
+const dropOverlay=document.getElementById('drop-overlay');
+const dropTargets={
+  merge :{hint:'放開即可加入合併清單（可一次多個）', status:'m-status', load:addMergeFiles},
+  split :{hint:'放開即可選擇要拆分的 PDF', status:'s-status', load:fs=>loadSplitFile(fs[0]), single:true},
+  rotate:{hint:'放開即可選擇要旋轉的 PDF', status:'r-status', load:fs=>loadRotateFile(fs[0]), single:true},
+};
+function hasFiles(e){ return !!e.dataTransfer && [...e.dataTransfer.types].includes('Files'); }
+function activeTarget(){ return dropTargets[document.querySelector('.tab.active').dataset.tab]; }
+window.addEventListener('dragover',e=>{
+  if(!hasFiles(e)) return;                  // 卡片排序不受影響
+  e.preventDefault(); e.dataTransfer.dropEffect='copy';
+  document.getElementById('drop-text').textContent='📥 '+activeTarget().hint;
+  dropOverlay.classList.add('show');
+});
+window.addEventListener('dragleave',e=>{ if(!e.relatedTarget) dropOverlay.classList.remove('show'); });
+window.addEventListener('drop',e=>{
+  dropOverlay.classList.remove('show');
+  if(!hasFiles(e)) return;
+  e.preventDefault();
+  const t=activeTarget(), st=document.getElementById(t.status);
+  const all=[...e.dataTransfer.files], pdfs=all.filter(isPdf);
+  if(!pdfs.length){ st.textContent='⚠️ 請拖入 PDF 檔案'; return; }
+  st.textContent='';
+  t.load(pdfs);
+  if(t.single && pdfs.length>1) st.textContent='⚠️ 這裡一次只能處理一個檔案，已選擇第一個';
+  else if(pdfs.length<all.length) st.textContent='⚠️ 已略過不是 PDF 的檔案';
+});
 </script>
 </body>
 </html>
